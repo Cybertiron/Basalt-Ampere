@@ -250,7 +250,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 prompt_n = len(prompt)
                             return max_new - n_pass0 == ctx_now - CTX_SLACK - prompt_n
                         over = False                    # the budget was reached in a pass it does not cap: stopping soon
-                        looped = False                  # the wrap is for a repeated token or code-block limit, not the budget
                         loop_reason = ""                # human-readable reason for the loop/stagnation wrap log line
                         reopened = False                # the wrap is for a second thinking block: write a forced call
                         asked = False                   # the wrap is the client's answer now
@@ -338,12 +337,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     break
                                 think_stagnated = watch.stagnated(piece, parser.state == "reasoning",
                                                                   self.thinking_max_codeblocks)
-                                if (((self.thinking_loop_tokens and watch.run_n >= self.thinking_loop_tokens) or think_stagnated)
-                                        and parser.state == "reasoning" and not parser.buf and not detok.pending()):
-                                    wrap = looped = True
-                                    loop_reason = think_stagnated or f"repeated one token {watch.run_n} times"
-                                    watch.reset_fences()
-                                    break
+                                if parser.state == "reasoning" and not parser.buf and not detok.pending():
+                                    loop_reason = think_stagnated or watch.repetition(
+                                        raw_ids, self.thinking_loop_tokens, self.dialect.reasoning_loop_period)
+                                    if loop_reason:
+                                        wrap = True
+                                        watch.reset_fences()
+                                        break
                                 if reopen_force:
                                     if any(ev.kind in ("tool_start", "tool_call")
                                            or (ev.kind == "content" and (ev.text or "").strip()) for ev in evs):
@@ -508,8 +508,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         extra, close_n, force, stop = self._continuation(
                             ended_thinking=ended_thinking, wrap=wrap, resumed=resumed, quoted=quoted, force=force,
                             room_left=room_left, parser=parser, tail=tail, n=n, thought=thought, thinking_n=thinking_n,
-                            looped=looped, asked=asked, reopened=reopened, loop_reason=loop_reason, run_n=watch.run_n,
-                            marker=marker)
+                            asked=asked, reopened=reopened, loop_reason=loop_reason, marker=marker)
                         if stop == "stop":
                             finish = "stop"
                             break

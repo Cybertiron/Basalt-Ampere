@@ -264,6 +264,7 @@ class Mistral5(Dialect):
     uses_template_source = False
     stop_texts = (EOS,)
     reasoning_close = THINK_END
+    reasoning_loop_period = 512
     reasoning_ban = THINK
     call_newlines = 0
     image_pad = IMAGE
