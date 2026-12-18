@@ -127,6 +127,7 @@ struct ExpertTierSpec {
     /// Bytes of each segment the base arena of copies is mapped in, so a prompt or the caches can borrow part of it
     /// (ExpertTier::lend) and the rest keep their experts; 0: one allocation, which only lend_all gives up.
     uint64_t lend_segment = 0;
+    bool runtime_budget = false;   ///< also bound placement and loans by the process's allocation budget
     /// Per-tier device scratch blob slots reserved for non-evicting fetch() transfers of cold RAM misses (0: off,
     /// fetch() claims permanent LRU slots as before). When > 0, all pinned RAM misses are eligible for PCIe fetch:
     /// misses that satisfy admit_uses/admit_margin claim a permanent slot, while cold misses stage into scratch
@@ -332,6 +333,13 @@ public:
         const uint8_t* pinned = nullptr;
     };
     Source locate(int layer, int e) const;
+    /// Whether the entire RAM span is registered for asynchronous transfers.
+    bool registered_layer(int layer) const {
+        return (size_t) layer < ram_pins_.size() && !ram_pins_[layer].sliced &&
+               ram_pins_[layer].registered_bytes >= ram_allocations_[layer].bytes() && ram_pins_[layer].registered_bytes > 0;
+    }
+    /// A settled prompt can use the tier's file reader for private buffers until the next lookup.
+    FileReads* prompt_reader() { return reads_.is_open() ? &reads_ : nullptr; }
     /// The host bytes of (layer, e): its pinned RAM place, else the mapped file when the file holds experts; null when
     /// neither has it (it is on a card).
     const uint8_t* host_blob(int layer, int e) const;
@@ -611,6 +619,7 @@ private:
     bool gap_marked_ = false;               ///< gap_ev_ was recorded for the next pump
     uint64_t tick_ = 0;
     uint64_t one_each_ = 0, reserve_ = 0, modules_ = 0;
+    bool budget(uint64_t& free_bytes, uint64_t& total, std::string& why) const;
     uint64_t start_floor_ = 0, free_floor_ = 0;
     int64_t cap_per_layer_ = -1;            ///< --expert-cache or the diagnostic's slots per layer, -1 when neither
 

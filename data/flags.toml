@@ -342,12 +342,12 @@ ppl-out.doc_in = "ppl-base"
 gpu-stages.flag = {models = ["qwen4exp"]}
 gpu-stages.help = "capture the layer as three graphs (mixer / ffn+router / post)\nand time them from OUTSIDE the capture.  The per-stage table on the\nreal graph that --stage-timing cannot give.  Prints and exits."
 gpu-stages.doc = {binary = "CLI", text = "Time each layer's three graphs, print, exit. Not with `gpu-mode split`."}
-expert-profile-save.flag = {value = "P", type = "string", models = ["qwen4exp"]}
-expert-profile-save.help = "--serve: save what the adaptive tier learned (the experts in\nVRAM, then the routing counted since the start) as a profile at P, on\nQUIT and every --expert-profile-save-every MIN minutes (default 10;\n0 = on QUIT only) between requests; a start with P already there\nplaces that profile instead of the engine's; it is the format of\ndata/profiles"
-expert-profile-save.doc = {type = "file", default = "off", text = "Flash-Next only. Save the learned placement on exit and periodically; a start places from it. Needs the adaptive tier."}
-expert-profile-save-every.flag = {value = "F", type = "f64", default = 10.0, models = ["qwen4exp"]}
+expert-profile-save.flag = {value = "P", type = "string", models = ["qwen4exp", "mistral5"]}
+expert-profile-save.help = "--serve: save a learned expert profile at P, on\nQUIT and every --expert-profile-save-every MIN minutes (default 10;\n0 = on QUIT only) between requests; a start with P already there\nplaces that profile instead of the engine's; it is the format of\ndata/profiles"
+expert-profile-save.doc = {type = "file", default = "off", text = "Flash-Next and Mistral 5 save the learned placement on exit and periodically. Use a separate path for each pack. Flash-Next needs the adaptive tier."}
+expert-profile-save-every.flag = {value = "F", type = "f64", default = 10.0, models = ["qwen4exp", "mistral5"]}
 expert-profile-save-every.help_in = "expert-profile-save"
-expert-profile-save-every.doc = {type = "minutes", default = "10 (`0` = on exit only)", text = "Flash-Next only. Save period."}
+expert-profile-save-every.doc = {type = "minutes", default = "10 (`0` = on exit only)", text = "Save period for Flash-Next and Mistral 5."}
 expert-cache.flag = {value = "N|auto", type = "custom", default = 0}
 expert-cache.help = "keep N expert blobs resident in VRAM and compute their rows on the\nGPU.  Default auto with an expert profile.  auto = as many as fit in the VRAM\nleft after the weights, the session and --vram-reserve-mib"
 expert-cache.doc = {type = "`auto` or a count", default = "`auto`", text = "Expert blobs kept in VRAM. `auto` takes what fits after weights, session and reserve. A count is honoured exactly or the start is refused with a one-line message (what fits, the free VRAM, the reserve); it is never trimmed."}
@@ -418,8 +418,8 @@ diag-logits.flag = {value = "FILE", type = "string"}
 diag-logits.doc = {binary = "CLI", text = "Write each decoded row's logits (f32) to FILE: the prompt's last token and, with `--diag-serial-prompt`, every prompt token; with more than one row a window, no drafting."}
 diag-main-card-bits.flag = {models = ["qwen4exp"]}
 diag-main-card-bits.doc = {binary = "CLI, serve", text = "Flash-Next: the other cards' stages run the main card's cuBLAS algorithms and plan by its SM count, so a peer's prompt stages and a split are bitwise against the main card (and `--diag-gpu-same`). A normal run lets each card use its own, which costs nothing and keeps the BF16 KLD level; the flag costs a little prefill speed."}
-diag-rows.flag = {value = "N", type = "int", default = 0, models = ["hy4flash", "ernie55"]}
-diag-rows.doc = {binary = "CLI", text = "Hy4-flash and ERNIE-5.5-Flash: read the prompt in windows of exactly N rows."}
+diag-rows.flag = {value = "N", type = "int", default = 0, models = ["hy4flash", "ernie55", "mistral5"]}
+diag-rows.doc = {binary = "CLI", text = "Hy4-flash, ERNIE-5.5-Flash and Mistral 5 read the prompt in groups of N rows."}
 diag-serial-prompt.doc = {binary = "CLI", text = "Run the prompt one token a step through the decode path."}
 diag-teacher.flag = {models = ["deepseek41", "hy4flash", "glm5next"]}
 diag-teacher.doc = {binary = "CLI", text = "DeepSeek with `--spec-oracle`: teacher-forces the file's tokens and counts differing picks."}

@@ -6,6 +6,8 @@
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 
 namespace basalt::models::mistral5 {
@@ -14,7 +16,6 @@ namespace basalt::models::mistral5 {
 // buffers hold, `rows` set to those: the DeltaProduct states kept as they go, the MTP block's caches of the rows whose
 // next token is known, the conversation at pos0 + rows.
 bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, std::string& err) {
-    if (!prompt_->begin(stream_, rows, err)) return false;
     rows = std::min(rows, prompt_->chunk_rows());
     Work& w = prompt_->work();
     const int E = g_.n_embd;
@@ -41,6 +42,8 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
         }
     } catch (const std::exception& e) {
         err = e.what();
+        std::string recovery;
+        if (!prompt_end(recovery)) err += " (expert restoration failed: " + recovery + ")";
         return false;
     }
     win_pos_ = pos0 + rows;
@@ -51,11 +54,24 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
 // The prompt path's room back to the tier, before windows decode.
 bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); }
 
-// The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
-// a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
+// The IQ path transfers only routed groups. Price its setup against the last short
+// read, with a stable prior for deterministic runs and a lower bound of two windows.
 int Session::chunk_from() const {
-    constexpr int kCopiedFrom = 320;
-    return m_.experts()->off_card() ? kCopiedFrom : 2 * kRows;
+    if (m_.flags().diag_rows > 0) return kRows;
+    if (PromptPath::uses_mx(m_.pack())) return m_.tier()->all_on_main() ? 2 * kRows : 320;
+    if (m_.flags().reproducible || m_.flags().diag_tier_frozen) return 320;
+    const double resident = (double) m_.tier()->gpu_slots() / m_.pack().experts.size();
+    const double staged = std::max(0.0, g_.n_expert - resident) * g_.n_moe * m_.stage_slot();
+    const double window = window_ms_ > 0 ? window_ms_ : 100.0;
+    const double setup = 100.0 + staged / (128ull << 20);
+    return std::clamp((int) std::ceil(setup / std::max(window, 1.0)), 2, 8) * kRows;
+}
+
+int Session::prompt_rows(int left, int cutoff) const {
+    const int limit = m_.flags().diag_rows;
+    int width = left > cutoff ? PromptPath::kMaxChunk : kRows;
+    if (limit > 0) width = std::min(width, limit);
+    return std::min(left, width);
 }
 
 // A prompt piece: chunks of up to PromptPath::kMaxChunk rows (the path's buffers sized to the piece, or narrower when
@@ -65,14 +81,23 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (r.pos + r.n_tokens > m_.context()) return {model::Status::Refused, "mistral5: the prompt runs past the context"};
     std::string err;
     stale_ = true;   // until the rows are in (an error or an exception leaves it set)
+    bool windows = false;
+    // Keep one policy across the loan, which can change the number of resident experts.
+    const int cutoff = chunk_from();
+    const int first = prompt_rows(r.n_tokens, cutoff);
+    if (first > kRows && !prompt_->begin(stream_, first, err, windows)) {
+        if (!windows) return {model::Status::Error, "mistral5: " + err};
+        err.clear();
+    }
     if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
+    const auto started = std::chrono::steady_clock::now();
     int done = 0;
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
         const int left = r.n_tokens - t0;
-        int n = left > chunk_from() ? std::min(PromptPath::kMaxChunk, left) : std::min(kRows, left);
+        int n = windows ? std::min(left, kRows) : prompt_rows(left, cutoff);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
         const bool ok = n > kRows ? chunk(r.tokens + t0, nullptr, n, at, err) : forward(r.tokens + t0, n, at, 0, nullptr, err);
         if (!ok) return {model::Status::Error, "mistral5: " + err};
@@ -86,7 +111,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     }
     head_rows_ = 0;
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the prompt failed"};
-    if (done == r.n_tokens) stale_ = false;
+    if (done == r.n_tokens) {
+        stale_ = false;
+        if (first == kRows && done >= kRows && !windows) {
+            const auto elapsed = std::chrono::steady_clock::now() - started;
+            window_ms_ = std::chrono::duration<double, std::milli>(elapsed).count() / ((done + kRows - 1) / kRows);
+        }
+    }
     return {};
 }
 
@@ -114,7 +145,17 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
         }
     }
     std::string err;
-    if (!enc.encode(data, bytes, brk.data(), end.data(), rows, n_rows, err)) return {model::Status::Error, "mistral5: " + err};
+    bool ok = false;
+    try {
+        ok = prompt_->borrow(stream_, enc.region_bytes(), err) &&
+             enc.encode(data, bytes, brk.data(), end.data(), rows, n_rows, err);
+    } catch (const std::exception& ex) {
+        err = ex.what();
+    }
+    std::string recovery;
+    if (!prompt_->restore(stream_, recovery))
+        return {model::Status::Error, "mistral5: cannot restore the image loan: " + recovery};
+    if (!ok) return {model::Status::Error, "mistral5: " + err};
     grid = {};
     return {};
 }
@@ -126,12 +167,20 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     if (pos + n_rows > m_.context()) return {model::Status::Refused, "mistral5: the prompt runs past the context"};
     std::string err;
     stale_ = true;
+    bool windows = false;
+    // Keep one policy across the loan, which can change the number of resident experts.
+    const int cutoff = chunk_from();
+    const int first = prompt_rows(n_rows, cutoff);
+    if (first > kRows && !prompt_->begin(stream_, first, err, windows)) {
+        if (!windows) return {model::Status::Error, "mistral5: " + err};
+        err.clear();
+    }
     if (!settle(pos, err)) return {model::Status::Error, "mistral5: " + err};
     hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
     const int E = g_.n_embd;
     for (int t0 = 0; t0 < n_rows;) {
         const int left = n_rows - t0;
-        int n = left > chunk_from() ? std::min(PromptPath::kMaxChunk, left) : std::min(kRows, left);
+        int n = windows ? std::min(left, kRows) : prompt_rows(left, cutoff);
         if (t0 > 0 && !settle(pos + t0, err)) return {model::Status::Error, "mistral5: " + err};
         bool ok;
         if (n > kRows) {

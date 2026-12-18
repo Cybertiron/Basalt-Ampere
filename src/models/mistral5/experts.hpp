@@ -43,7 +43,10 @@ public:
     bool begin_window(cudaStream_t stream, std::string& err);
     /// After layer l's router: the rows and choices of the pairs off the card to the host (`x` the experts' latent input
     /// rows); and the window's choices into the log.
-    void ring(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
+    void ring(int l, int rows, const float* x, const int32_t* ids, int choice_row, cudaStream_t stream);
+    void drafted(int rows);
+    void save_profile(bool exiting);
+    void count(int l, const int32_t* ids, int pairs);
     /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the layer's event.
     void merge(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream);
     /// Once the window is launched: each layer's queued copies go out behind its event.

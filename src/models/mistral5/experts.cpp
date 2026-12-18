@@ -44,7 +44,28 @@ struct TierExperts::Impl {
     int32_t* d_log = nullptr;
     int32_t* h_log = nullptr;
     cudaEvent_t log_ready = nullptr;
-    int log_rows = 0;
+    int log_rows = 0, drafts = 0;
+    const Mistral5Model* model = nullptr;
+    std::vector<double> heat;
+    std::vector<std::pair<int32_t, int32_t>> prior;
+    std::chrono::steady_clock::time_point saved = std::chrono::steady_clock::now();
+    bool dirty = false, counted = false;
+
+    void count(int l, const int32_t* ids, int pairs) {
+        if (heat.empty()) return;
+        for (int i = 0; i < pairs; ++i)
+            if (ids[i] >= 0 && ids[i] < n_expert) ++heat[(size_t) l * n_expert + ids[i]];
+        dirty = true;
+    }
+
+    void count_window() {
+        if (counted || !log_rows || heat.empty()) return;
+        for (int l = 0; l < learn_layers + (drafts > 0); ++l)
+            count(l, h_log + (size_t) l * kMoePairs, (l == learn_layers ? drafts : log_rows) * k);
+        counted = true;
+    }
+
+    int64_t draft_unique = 0, draft_file = 0, draft_gpu = 0;
     std::vector<cudaEvent_t> done_ev;    // [layer] behind the layer's merge
     // mapped: the bell, the experts' inputs [kRows][width], the choices [kMoePairs], the host's rows [kMoePairs][width]
     MoeBell* bell = nullptr;
@@ -233,24 +254,33 @@ struct TierExperts::Impl {
             err = "mistral5: the previous expert window failed";
             return false;
         }
+        count_window();
         tier->settle();
         if (!place(stream, err)) return false;
         if (log_rows <= 0) return true;
-        const int n = log_rows * k;
         tier->begin_token(log_rows);
         int32_t uniq[kMoePairs];
-        for (int l = 0; l < learn_layers; ++l) {   // the MTP block's experts move with the main layers' only
+        for (int l = 0; l < learn_layers + (drafts > 0); ++l) {
+            const int n = (l == learn_layers ? drafts : log_rows) * k;
             const int32_t* ids = h_log + (size_t) l * kMoePairs;
             int nu = 0;
             for (int i = 0; i < n; ++i) {
                 const int32_t e = ids[i];
-                if (e < 0) continue;
+                if (e < 0 || e >= n_expert) continue;
                 bool seen = false;
                 for (int j = 0; j < nu && !seen; ++j) seen = uniq[j] == e;
                 if (!seen) uniq[nu++] = e;
             }
             if (nu == 0) continue;
             core::ExpertTier::Lookup lk;
+            if (l == learn_layers) {
+                draft_unique += nu;
+                for (int j = 0; j < nu; ++j) {
+                    const auto src = tier->locate(l, uniq[j]);
+                    draft_gpu += src.dev != nullptr;
+                    draft_file += !src.dev && !src.pinned;
+                }
+            }
             if (!tier->lookup(l, uniq, nu, lk, err)) return false;
             // A file miss can reassign a RAM slot, changing both the incoming and evicted expert.
             if (std::any_of(lk.reading, lk.reading + nu, [](bool reading) { return reading; })) {
@@ -262,7 +292,7 @@ struct TierExperts::Impl {
             }
             tier->promote(l, lk);
         }
-        log_rows = 0;
+        log_rows = drafts = 0;
         return true;
     }
 };
@@ -280,6 +310,14 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     std::unique_ptr<TierExperts> out(new TierExperts());
     Impl& p = *out->impl_;
     p.tier = &tier;
+    p.model = &m;
+    if (!m.flags().expert_profile_save.empty()) {
+        p.heat.resize((size_t) n_layers * g.n_expert);
+        int64_t slots = 0;
+        if (!m.flags().expert_profile.empty() &&
+            !core::read_expert_profile(core::FileRange(m.flags().expert_profile), n_layers, g.n_expert, p.prior, slots, err))
+            return nullptr;
+    }
     p.n_layers = n_layers;
     p.n_expert = g.n_expert;
     p.k = g.n_used;
@@ -334,6 +372,34 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
     return out;
 }
 
+void TierExperts::drafted(int rows) { impl_->drafts = rows; }
+
+void TierExperts::count(int l, const int32_t* ids, int pairs) {
+    impl_->count(l, ids, pairs);
+}
+
+void TierExperts::save_profile(bool exiting) {
+    Impl& p = *impl_;
+    if (exiting && p.draft_unique)
+        basalt::log::info("basalt mistral5", "draft experts: %lld distinct choices across windows, %lld GPU, %lld file",
+                          (long long) p.draft_unique, (long long) p.draft_gpu, (long long) p.draft_file);
+    if (!p.heat.empty() && p.log_rows && cudaEventSynchronize(p.log_ready) == cudaSuccess) p.count_window();
+    if (!p.dirty) return;
+    const auto& flags = p.model->flags();
+    const auto now = std::chrono::steady_clock::now();
+    if (!exiting && (flags.expert_profile_save_min <= 0 ||
+                     std::chrono::duration<double>(now - p.saved).count() < 60 * flags.expert_profile_save_min))
+        return;
+    p.saved = now;
+    // Every layer gets the same number of slots. Fixed homes are not evidence of reuse.
+    const auto order = core::rank_learned_profile(p.n_layers, p.n_expert, {}, p.heat, p.prior);
+    std::string err;
+    if (core::write_expert_profile(flags.expert_profile_save, p.n_layers, p.n_expert, order, err, p.model->profile_id()))
+        p.dirty = false;
+    else
+        basalt::log::warn("basalt mistral5", "cannot save the expert profile: %s", err.c_str());
+}
+
 bool TierExperts::off_card() const { return impl_->off; }
 const unsigned long long* TierExperts::tab(int l) const { return impl_->d_tab + (size_t) l * impl_->n_expert; }
 
@@ -345,10 +411,10 @@ bool TierExperts::begin_window(cudaStream_t stream, std::string& err) {
     return p.learn(stream, err);
 }
 
-void TierExperts::ring(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream) {
+void TierExperts::ring(int l, int rows, const float* x, const int32_t* ids, int choice_row, cudaStream_t stream) {
     Impl& p = *impl_;
     moe_ring(ids, rows, p.k, tab(l), x, p.width, l, p.x_dev, p.ids_dev, p.bell_dev, p.seq, stream);
-    if (const cudaError_t ce = cudaMemcpyAsync(p.d_log + (size_t) l * kMoePairs, ids, (size_t) rows * p.k * sizeof(int32_t),
+    if (const cudaError_t ce = cudaMemcpyAsync(p.d_log + (size_t) l * kMoePairs + choice_row * p.k, ids, (size_t) rows * p.k * sizeof(int32_t),
                                                cudaMemcpyDeviceToDevice, stream);
         ce != cudaSuccess)
         p.fail(std::string("choice log copy: ") + cudaGetErrorString(ce));
@@ -375,6 +441,7 @@ void TierExperts::end_window(int rows, cudaStream_t stream) {
     Impl& p = *impl_;
     if (!p.off) return;
     p.log_rows = rows;
+    p.counted = false;
     if (const cudaError_t ce = cudaMemcpyAsync(p.h_log, p.d_log, (size_t) p.n_layers * kMoePairs * sizeof(int32_t),
                                                cudaMemcpyDeviceToHost, stream);
         ce != cudaSuccess)

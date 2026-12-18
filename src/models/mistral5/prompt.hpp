@@ -3,12 +3,13 @@
 // over chunk-wide buffers (the DeltaProduct states kept as the rows go). The MXFP8 products run on the FP8 block-scaled
 // tensor cores (prefill/moe_mxfp8.hpp, through MMQ's Product), the BF16 ones on cuBLAS with the rows rounded to BF16,
 // the routed experts' MXFP4 codes widened to E4M3 against MXFP8 rows on the same tensor cores (prefill/moe_mxfp8.hpp,
-// W4A8), grouped by expert and read in place: the card's from the tier, the others copied from the RAM tier into a staging two layers ahead. The path's
-// buffers and the staging are borrowed from the tier's copies while prompts are read (ExpertTier::lend) and given back
+// W4A8), grouped by expert and read in place or staged two layers ahead. IQ packs stream only routed groups through
+// two bounded buffers. The buffers and staging are borrowed from the tier's copies (ExpertTier::lend) and given back
 // when the conversation decodes again (end).
 #pragma once
 
 #include "models/mistral5/model.hpp"
+#include "models/mistral5/prompt_iq.hpp"
 
 #include <cuda_runtime.h>
 
@@ -37,11 +38,14 @@ public:
     ~PromptPath();
     bool init(std::string& err);
     /// Chunk workspace beside the expert staging.
-    static uint64_t work_bytes(const Geometry& g, int64_t context, int rows);
+    static uint64_t work_bytes(const Pack& pack, int64_t context, int rows);
+    static bool uses_mx(const Pack& pack);
 
     /// Before a read of `rows` more rows: the tier lends the room, the buffers (for up to kMaxChunk of them) and the
     /// staging open and the experts' tables are written. Nothing when already begun with buffers that wide.
-    bool begin(cudaStream_t st, int rows, std::string& err);
+    bool begin(cudaStream_t st, int rows, std::string& err, bool& no_room);
+    bool borrow(cudaStream_t st, uint64_t bytes, std::string& err);
+    bool restore(cudaStream_t st, std::string& err);
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// The room back to the tier (its copies refilled); before a window decodes.
@@ -63,7 +67,12 @@ public:
 
 private:
     void issue(int l);
-    bool alloc_all(std::string& err);
+    void iq_experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
+    bool mx_ = false;
+    uint8_t* file_buf_ = nullptr;
+    bool batch_ok_ = true;
+    int64_t used_ = 0, file_count_ = 0, transfers_ = 0;
+    bool alloc_all(std::string& err, bool& no_room);
     void free_all();
 
     Mistral5Model& m_;

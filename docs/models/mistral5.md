@@ -85,8 +85,12 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 ## Prompt and decode
 
 - Short prompts use decode windows. Longer prompts use chunks of up to 16,384 rows when staging fits.
-  MXFP4 experts use W4A8 products with exact E2M1 to E4M3 widening. Mixed IQ and K-quant layers run
-  grouped products over windows of up to 16 rows in the staged chunk. GPU decode uses q8_1 activations.
+  With IQ and K-quant base layers the switch depends on the bytes off the card and recent window time.
+  Reproducible and frozen-tier runs keep the fixed 320-row cutoff for these layers. If a minimum chunk
+  cannot fit, the engine chooses windows before advancing the recurrent state.
+- IQ and K-quant prompt products group the routed rows by expert, using resident copies directly and
+  staging the rest in two buffers of up to 32 experts each. A group holds at most 1,024 routes.
+  MXFP4 experts use W4A8 products with exact E2M1 to E4M3 widening. GPU decode uses q8_1 activations.
 - Decode uses windows of up to 16 rows. The projections read their weights once per window. The engine groups
   rows by expert and partitions each row's attention keys into chunks before merging the results.
 
@@ -94,15 +98,18 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
 The projections, the head and the caches sit on the main card; the embedding stays in RAM. The shared expert tier places experts across VRAM,
 host memory and, when necessary, a file mapping. Reading active experts from disk can dominate latency.
-The vision weights take about 3.1 GiB of pinned host memory. The maximum trained context is a configuration
-bound. Actual capacity depends on placement and available memory.
+Vision keeps the shared weights and two layers of pinned buffers in RAM (about 0.27 GiB). Each encode
+reads the layers again from the pack. Vision and prompt processing borrow GPU space from the same
+pool of temporary expert copies. Actual context capacity depends on placement and available memory.
 
 - **Decode:** the card computes the experts it holds from a table of their copies; rows routed to the others go to the
   CPU pool through mapped memory while the card computes its own. Experts a conversation keeps routing to are copied to
   the card in place of the ones it stopped using.
-- During long prompts the engine stages experts from RAM or the mapped file up to two layers ahead.
-  Placement leaves room beside fixed GPU experts for a minimum chunk and both staging buffers.
-  Extra copies can use this space during decode.
+- Placement budgets for up to 4,096 prompt rows with IQ and K-quant base layers. Packs with MXFP4
+  base layers keep full-layer lookahead. Extra copies can use the staging space during decode.
+- Use `--expert-profile-save PATH` to learn a starting order across all expert layers, including each
+  draft step. The engine loads an existing file at that path after checking its layout and router
+  fingerprint. Keep a separate path per pack. Use `--expert-profile-save-every 0` to save only on exit.
 - **Context:** the cache is small: the DeltaProduct state does not grow, and each attention layer keeps one FP8 row of 528
   bytes and one indexer row of 132 bytes a position, about 5.3 KB a position in all. The MTP cache adds 1,156 bytes per position.
   `--kv int8` stores the attention rows as int8 with the same scales and bytes instead of FP8.

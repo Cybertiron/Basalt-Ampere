@@ -8,6 +8,7 @@
 
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/core/pinned.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/mapped_table.hpp"
@@ -55,6 +56,11 @@ void* Mistral5Model::device_buf(uint64_t bytes) {
     void* p = nullptr;
     if (cudaMalloc(&p, bytes) != cudaSuccess) {
         cudaGetLastError();
+        return nullptr;
+    }
+    // Make deferred allocations visible before the fixed expert homes are counted.
+    if (platform::gpu_memory_pages() && cudaMemsetAsync(p, 0, bytes) != cudaSuccess) {
+        cudaFree(p);
         return nullptr;
     }
     dev_.push_back(p);
@@ -261,13 +267,13 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         drafts_ = std::min({req.spec - 1, g.mtp_depth, kMaxDrafts});
     }
 
-    // [vision] the encoder's weights in page-locked RAM; an encode borrows its buffers from the card's spare
+    // [vision] an encode borrows its device buffers from the tier
     uint64_t vision_room = 0;
     if (req.vision) {
         if (!g.vision) return fail("--vision: the pack has no image encoder");
         if (!vis_.stage(pack_, fd_, err)) return fail("vision: " + err);
         vision_room = vis_.region_bytes();
-        basalt::log::info("basalt mistral5", "image encoder: %.2f GiB staged in page-locked RAM, a picture takes %.2f GiB of the card "
+        basalt::log::info("basalt mistral5", "image encoder: %.2f GiB in page-locked buffers, a picture takes %.2f GiB of the card "
                           "while it is read", (double) vis_.weights_bytes() / (double) kGiB, (double) vision_room / (double) kGiB);
     }
 
@@ -276,17 +282,20 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (want < 1024 || (g.context_length > 0 && want > g.context_length))
         return fail("--max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length));
     size_t free_b = 0, total_b = 0;
-    basalt::core::gpu_mem_info(&free_b, &total_b);
+    if (platform::gpu_memory_pages() && cudaStreamSynchronize(nullptr) != cudaSuccess)
+        return fail("cannot commit the device weights");
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMistral5Reserve.mib, 0);
     program::log_vram_reserve("basalt mistral5", reserve);
     // the reserve is the tier's floor: free beside the tier and the session's bytes for good
-    const uint64_t need = session_bytes(g, want, kv_, mtp_) + vision_room;
+    const uint64_t need = session_bytes(g, want, kv_, mtp_);
     reserve_mib_ = reserve.mib;
-    if (need + (uint64_t) reserve.mib * kMiB > free_b)
-        return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " + std::to_string(need >> 20) +
+    if (core::gpu_mem_info_after_reserve((uint64_t) reserve.mib * kMiB, &free_b, &total_b) != cudaSuccess)
+        return fail("cannot query the card budget");
+    if (need + vision_room > free_b)
+        return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " + std::to_string((need + vision_room) >> 20) +
                                                             " MiB, " + std::to_string(free_b >> 20) +
-                                                            " MiB available before reserve")};
+                                                            " MiB available after reserve")};
     ctx_ = want;
     if (!open_tier(req, need, vision_room, reads, err)) return fail(err);
     uint64_t on_card = 0;
@@ -343,7 +352,33 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     s.pool_workers = req.pool_workers;
     s.pool_affinity = req.pool_affinity;
     s.pool_affinity_given = req.pool_affinity_given;
-    s.expert_profile = req.expert_profile;
+    if (!req.expert_profile_save.empty()) {
+        // A ranking belongs to this layout and its routers, including the draft layer.
+        std::vector<uint8_t> buf;
+        if (!pack_.file.read("experts.layout", buf, err)) return false;
+        profile_id_ = core::fnv1a64(buf.data(), buf.size());
+        for (const auto& [name, t] : pack_.tensors) {
+            if (!name.ends_with(".moe_router")) continue;
+            buf.resize(t.bytes);
+            if (!platform::pread_all(fd_, buf.data(), t.bytes, t.offset)) {
+                err = "cannot identify the pack for expert ranking";
+                return false;
+            }
+            profile_id_ = core::fnv1a64(buf.data(), buf.size(), profile_id_);
+        }
+        uint64_t bytes = 0, saved = 0;
+        const core::FileRange profile(req.expert_profile_save);
+        if (platform::file_size(profile.path, bytes) && bytes) {
+            if (bytes != 20 + (uint64_t) layers * g.n_expert * 8 + sizeof saved ||
+                !core::read_range_at(profile, bytes - sizeof saved, &saved, sizeof saved, err) || saved != profile_id_) {
+                err = "the learned expert profile does not match this pack";
+                return false;
+            }
+            flags_.expert_profile = profile.path;
+        }
+    }
+    s.expert_profile = flags_.expert_profile;
+    s.runtime_budget = true;
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
     if (cudaHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
                       cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
@@ -356,10 +391,15 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     tier_ = std::make_unique<core::ExpertTier>(std::move(s));
     core::ExpertTier::Reserve res;
     res.copies = res.beside_homes = need;
-    // A home cannot be lent. Leave room for the smallest prompt chunk and both staging buffers.
-    // Encoding an image ends the previous chunk, so the two workspaces can share their space.
-    res.homes = std::max(need, need - vision_room + PromptPath::work_bytes(g, ctx_, PromptPath::kMinChunk));
-    res.per_off = 2 * slot;
+    // Fixed homes must leave room for either workspace. Copies can be lent to both.
+    uint64_t prompt = PromptPath::work_bytes(pack_, ctx_, PromptPath::kMinChunk);
+    if (PromptPath::uses_mx(pack_)) res.per_off = 2 * slot;
+    else {
+        // Keep a whole medium read in one pass over the file. Decode can fill this space with copies.
+        const int target = (int) std::min<int64_t>(ctx_, 4096);
+        prompt = PromptPath::work_bytes(pack_, ctx_, target) + 2 * iq::kGroup * slot;
+    }
+    res.homes = need + std::max(vision_room, prompt);
     if (!tier_->open(res, tier_rows_, reads, err)) return false;
     return true;
 }

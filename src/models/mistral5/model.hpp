@@ -96,6 +96,7 @@ public:
     KvFmt kv_fmt() const { return kv_; }
     int device() const { return device_; }
     const model::LoadRequest& flags() const { return flags_; }
+    uint64_t profile_id() const { return profile_id_; }
     int drafts() const { return drafts_; }   ///< the MTP's drafts after an anchor (0: no drafting)
     core::ExpertTier* tier() const { return tier_.get(); }
     TierExperts* experts() const { return experts_.get(); }
@@ -136,7 +137,7 @@ private:
     std::unique_ptr<core::ExpertTier> tier_;
     std::unique_ptr<TierExperts> experts_;
     float* tier_rows_ = nullptr;
-    uint64_t stage_slot_ = 0;
+    uint64_t stage_slot_ = 0, profile_id_ = 0;
     mutable ImageEncoder vis_;
     mutable PromptPath* prompt_ = nullptr;
 };

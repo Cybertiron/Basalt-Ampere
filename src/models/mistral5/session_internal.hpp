@@ -30,6 +30,7 @@ constexpr int kStage = 4;   // pinned staging slots for a call's tokens and posi
 /// The forward's scratch for `R` rows (a decode window's, or a prompt slice's).
 struct Work {
     int R = 0;
+    int choice_row = 0;   // each draft step keeps its own route log row
     float *streams = nullptr;                                   // [R][kStreams][E]
     float *xa = nullptr, *xr = nullptr, *xf = nullptr;          // the mixer's, the routed experts' and the shared expert's input
     float *upd = nullptr, *routed = nullptr, *hn = nullptr;     // [R][E]
@@ -137,6 +138,9 @@ private:
                          const unsigned long long* blobs, float* out);
     void decode_experts(Work& w, const MoeWeights& mw, int rows, bool ring);
     int chunk_from() const;
+    int prompt_rows(int left, int cutoff) const;
+    void before_request() override;
+    double window_ms_ = 0;
     /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer).
     bool chunk(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, std::string& err);
     bool prompt_end(std::string& err);

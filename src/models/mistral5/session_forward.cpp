@@ -216,7 +216,7 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
 void Session::decode_experts(Work& w, const MoeWeights& mw, int rows, bool ring) {
     TierExperts& ex = *m_.experts();
     const bool off = ex.off_card() && ring;
-    if (off) ex.ring(mw.layer, rows, w.lat, w.ids, stream_);
+    if (off) ex.ring(mw.layer, rows, w.lat, w.ids, w.choice_row, stream_);
     grouped_experts(w, mw.layer, rows, w.lat, w.ids, ex.tab(mw.layer), w.ex_rows);
 }
 

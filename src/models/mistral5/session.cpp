@@ -41,7 +41,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a) {
     w.att = f((int64_t) R * g.n_head * g.head_dim);
     const int64_t wide = std::max<int64_t>({g.n_ff, g.n_ff_exp, (int64_t) g.n_head * g.head_dim, 2 * E});
     w.ffh = f(R * wide);
-    w.xq = a(q8_bytes(R, wide));
+    w.xq = a(q8_bytes(std::min(R, kRows), wide));
     w.rlog = f((int64_t) R * g.n_expert), w.rw = f(P), w.lat = f((int64_t) R * g.n_latent), w.latn = f((int64_t) R * g.n_latent);
     w.ids = (int32_t*) a((size_t) P * 4);
     w.exq = a(q8_bytes(R, g.n_latent));
@@ -51,7 +51,8 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a) {
     w.ex_dst = (int32_t*) a((size_t) P * 4);
     w.ex_tok = (int32_t*) a((size_t) P * 4);
     {
-        w.ex_scr = a(bk::native_expert_scratch_bytes((int64_t) std::min(R, kRows) * g.n_used, g.n_ff_exp));
+        const int entries = R > kRows ? iq::kEntries : R * g.n_used;
+        w.ex_scr = a(bk::native_expert_scratch_bytes(entries, g.n_ff_exp));
     }
     w.ex_rows = f(P * g.n_latent);
     // a window's passes are its rows; a prompt slice's as many rows as 64 MiB of scores hold (up to 1,024)
@@ -144,8 +145,11 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp) {
     return sum + (128ull << 20);   // and the graphs
 }
 
+void Session::before_request() { m_.experts()->save_profile(false); }
+
 Session::~Session() {
     if (stream_) cudaStreamSynchronize(stream_);
+    m_.experts()->save_profile(true);
     delete prompt_;
     m_.set_prompt(nullptr);
     for (cudaEvent_t& e : stage_ev_)
