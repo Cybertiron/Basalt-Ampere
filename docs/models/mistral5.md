@@ -10,7 +10,7 @@ Start in a new directory. On Windows use a Visual Studio developer shell and run
 `.venv\Scripts\python.exe` in place of `python3` in the conversion examples below.
 
 ```sh
-git clone --branch codex/mistral5-ada-gguf https://github.com/KurrynDev13/Basalt-Ada.git
+git clone --branch mistral5-ada-gguf https://github.com/KurrynDev13/Basalt-Ada.git
 cd Basalt-Ada
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=all
 cmake --build build --target basalt

@@ -5,7 +5,7 @@
 ## Mistral 5 Nano Preview on Ada
 
 **NemoChonk Nano 95B-A7B Preview** is available from source on
-[`codex/mistral5-ada-gguf`](https://github.com/KurrynDev13/Basalt-Ada/tree/codex/mistral5-ada-gguf).
+[`mistral5-ada-gguf`](https://github.com/KurrynDev13/Basalt-Ada/tree/mistral5-ada-gguf).
 The [v0.8.0-ada.2 archives](https://github.com/KurrynDev13/Basalt-Ada/releases/tag/v0.8.0-ada.2)
 predate this support. The engine still reports `v0.8.0`. Check the branch when building.
 
