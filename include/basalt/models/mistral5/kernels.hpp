@@ -35,14 +35,21 @@ void replicate_streams(const float* x, int rows, int width, float* streams, void
 /// out[r] = rms(sum_s sigmoid(logit[s]) streams[r][s]) * w: a block's read of the streams through its norm.
 void read_norm(const float* streams, const float* logit, const float* w, float eps, int rows, int width, float* out,
                void* stream);
-/// streams[r][s] = streams[r][s] * (1 - max_forget sigmoid(-retain[s])) + 2 sigmoid(write[s]) update[r].
+/// Two read_norm calls of the same streams (a block's routed experts' input and its mixer's) in one launch.
+void read_norm2(const float* streams, const float* logit_a, const float* w_a, float* out_a, const float* logit_b,
+                const float* w_b, float* out_b, float eps, int rows, int width, void* stream);
+/// streams[r][s] = streams[r][s] * (1 - max_forget sigmoid(-retain[s])) + 2 sigmoid(write[s]) update[r]; with an addend the
+/// update is addend[r] + update[r], as a separate add would have left it.
 void write_streams(float* streams, const float* update, const float* write, const float* retain, float max_forget,
-                   int rows, int width, void* stream);
+                   int rows, int width, void* stream, const float* addend = nullptr);
 
 // ---- glue -------------------------------------------------------------------------------------------------------------
 
 /// y = relu(cap tanh(x / cap))^2 over n values (the squared ReLU of the dense MLP and the shared expert).
 void relu2(const float* x, float* y, int64_t n, float cap, void* stream);
+/// relu2 of x [rows][n_in] (n_in a multiple of 32) as q8_1 blocks into xq, the bits native_quantize_q8_1 gives relu2's
+/// output: the product that reads it skips the quantize launch.
+void relu2_q8_1(const float* x, void* xq, int rows, int n_in, float cap, void* stream);
 /// out[r] = rms(sum_j w[r][j] e[r * k + j]) * norm (j in slot order): the routed experts' latent sum through its norm.
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
                     void* stream);
@@ -109,6 +116,9 @@ void gdp_scan(const float* conv, const float* ab, int64_t ld_ab, const float* st
 /// apart.
 void gdp_gate_norm(const float* x, const float* gate, int64_t ld, const float* w, float eps, int rows, const GdpShape& s,
                    float* y, void* stream);
+/// gdp_gate_norm with its output as q8_1 blocks into xq (the bits native_quantize_q8_1 gives it, rows of heads * kGdpV).
+void gdp_gate_norm_q8_1(const float* x, const float* gate, int64_t ld, const float* w, float eps, int rows, const GdpShape& s,
+                        void* xq, void* stream);
 
 // ---- the sparse MQA ---------------------------------------------------------------------------------------------------
 
