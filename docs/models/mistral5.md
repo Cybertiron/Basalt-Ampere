@@ -4,6 +4,23 @@ Mistral's **Mistral 5 Nano Preview** ([Hugging Face](https://huggingface.co/mist
 [Mistral 5 Ecosystem Open-Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md)): 95B parameters, about 7B active a token, text and images. Runs with the same command as any
 model: `basalt serve PACK`. What it supports next to the others: [models](index.md).
 
+## Build the Ada preview
+
+Start in a new directory. On Windows use a Visual Studio developer shell and run
+`.venv\Scripts\python.exe` in place of `python3` in the conversion examples below.
+
+```sh
+git clone --branch codex/mistral5-ada-gguf https://github.com/KurrynDev13/Basalt-Ada.git
+cd Basalt-Ada
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DBASALT_MODELS=all
+cmake --build build --target basalt
+bin/basalt doctor
+```
+
+The all-model build includes Nano alongside the other architectures. For a smaller build,
+`-DBASALT_MODELS=mistral5` builds only Nano. See the [support table](../../README.md#mistral-5-nano-preview-on-ada)
+for the validation status of each input. Start with [AtomicChat IQ2_S](#atomicchat-gguf) to use the tested GGUF path.
+
 ## Pack
 
 Built from Mistral's consolidated release (`consolidated-*.safetensors`, `params.json`, `tekken.json`):
