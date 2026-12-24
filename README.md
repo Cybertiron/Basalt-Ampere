@@ -52,8 +52,9 @@ Long-prompt answers checked in English and Lithuanian, and image input (`--visio
 On top of Basalt-Ada v0.11.0-ada.1:
 
 1. **Ampere kernel fallbacks** (from whiteh4cker-tr/Basalt-Ampere, rebased onto 0.11): the MXFP8 prompt GEMM
-   (`gemm_kernel86`, FP16 MMA instead of FP8 block-scaled MMA) now follows 0.11's 96-token W4 blocks and its weighted
-   scatter epilogue. Software E4M3 conversion is used where `cvt.*.e4m3x2` needs sm_89, and the sparse-down and sector
+   (`gemm_kernel86`, FP16 MMA instead of FP8 block-scaled MMA) now follows 0.11's W4 block plan and its weighted
+   scatter epilogue. Software E4M3 conversion is used where `cvt.*.e4m3x2` needs sm_89 (only to unpack stored FP8 values; the
+   matrix math itself runs on the 3090's FP16 tensor cores, nothing is emulated there), and the sparse-down and sector
    layouts that only sm_89+ can read are guarded.
 2. **cuBLAS BF16 prompt products** for the dense MLP and planes on sm_86 (Ampere 6382bd70 / edf06a61).
 3. **Mistral prompt peer compute** (Ampere f0a27ae4, upstream PRs #3542 / #3668). During a prompt read the second card
