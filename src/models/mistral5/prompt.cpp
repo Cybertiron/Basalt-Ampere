@@ -2,6 +2,8 @@
 // of the experts off the card (prompt.hpp).
 #include "models/mistral5/prompt.hpp"
 
+#include <cstdlib>
+
 #include "basalt/core/card_link.hpp"
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
@@ -25,6 +27,29 @@
 #include <algorithm>
 
 namespace basalt::models::mistral5 {
+
+// Percent of a layer's page-locked RAM experts the second card stages over its own link and computes. Half on links of
+// about the same speed; none when the second card's link is under 30% of the main card's (a chipset x4 slot beside a
+// CPU x16 one), where staging over it costs more than the main card copying them itself; in between, in proportion.
+// BASALT_PEER_RAM_SHARE (0..100) overrides.
+static int peer_ram_share(const core::ExpertTier* tier) {
+    static const int v = [tier] {
+        if (const char* e = std::getenv("BASALT_PEER_RAM_SHARE")) {
+            const int x = std::atoi(e);
+            return x < 0 ? 0 : x > 100 ? 100 : x;
+        }
+        const basalt::prefill::ShareRates* r = tier ? tier->share_rates_for(0) : nullptr;
+        int x = 50;
+        if (r && r->link0 > 0 && r->link1 > 0) {
+            const double ratio = r->link1 / r->link0;
+            x = ratio < 0.3 ? 0 : (int) (50.0 * std::min(1.0, ratio) + 0.5);
+            basalt::log::info("mistral5", "prompt peer: links %.1f / %.1f GB/s, the second card takes %d%% of RAM experts",
+                              r->link0 / 1e9, r->link1 / 1e9, x);
+        }
+        return x;
+    }();
+    return v;
+}
 namespace bk = basalt::kernels;
 namespace mx = basalt::prefill::mxfp8;
 
@@ -329,7 +354,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     pr_.pending.clear();
     if (pr_.active) open_peer_staging(slot);
     // a layer's page-locked RAM experts the second card takes: every other one, at most what its staging holds
-    const auto x_of = [&](int pinned) { return std::min(pinned / 2, pr_.xcap); };
+    const int xshare = peer_ram_share(tier);
+    const auto x_of = [&](int pinned) { return std::min(pinned * xshare / 100, pr_.xcap); };
     const auto fallback = [&] {
         free_all();
         end_peer();
@@ -539,7 +565,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 dev = tier->lent_copy(l, e, untouched);
                 if (dev) ++reused;
             }
-            if (!dev && pr_.active && !src.peer && taken < xl && tier->pinned_blob(l, e) != nullptr && (seen++ & 1) == 0) {
+            if (!dev && pr_.active && !src.peer && taken < xl && tier->pinned_blob(l, e) != nullptr &&
+                ((seen + 1) * xshare / 100 > seen * xshare / 100 ? (++seen, true) : (++seen, false))) {
                 // a RAM expert the second card stages over its own link and computes
                 const uint8_t* p = pr_.pstaging + ((size_t) (l & 1) * pr_.xcap + taken) * slot;
                 pr_.pram[(size_t) l].push_back({taken++, tier->host_blob(l, e), m_.pack().experts[(size_t) l].blob_bytes});
