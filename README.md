@@ -90,6 +90,22 @@ A prebuilt zip is on the [Releases page](https://github.com/Cybertiron/Basalt-Am
 extract it, run `uv sync`, then `.\bin\basalt.exe doctor`. It needs the NVIDIA driver and the CUDA 13 runtime (cuBLAS)
 on `PATH`. The release notes have the full steps.
 
+### GGUF → `.basalt` converter (`basalt-convert.exe`)
+
+The release also has `basalt-convert.exe`: `tools/convert/convert.py` frozen with PyInstaller, so no Python is needed.
+Same arguments as the script (`basalt-convert --help`). A Mistral 5 GGUF (for example a fine-tune or an uncensored
+variant) becomes a pack with the official release beside it, which gives `params.json`, `tekken.json` and the MTP and
+vision weights the GGUF lacks:
+
+```bat
+basalt-convert.exe --gguf MODEL-MXFP4_MOE-00001-of-00002.gguf --hf-dir NemoChonk-Nano-95B-A7B-Preview ^
+    --out MODEL-MXFP4.basalt --workers 16
+```
+
+`NemoChonk-Nano-95B-A7B-Preview` is `mistralai/NemoChonk-Nano-95B-A7B-Preview` from Hugging Face (the four
+`consolidated-*.safetensors`, `params.json`, `tekken.json`, ~63 GB). It checks the GGUF's vocabulary against `tekken.json`.
+Here a 53 GB GGUF took ~4 min to convert from NVMe. Build it yourself with `tools\convert\exe\build.bat` (needs uv).
+
 ## Build (Windows)
 
 Needs Visual Studio 2022+ with *Desktop development with C++*, CUDA 13.x, CMake and Ninja.
