@@ -44,7 +44,11 @@ constexpr int kB4Row = 4 * kB4Block;                      // 68 B a row a stage
 constexpr int kB4RowStride = 80;                         // 16B-aligned staging including up to 12B before a row
 constexpr int kB4CmRowStride = 76;                       // column-major weights' tile row: 4 scales, 64 B of codes, 8 B pad
 constexpr int kB4Stage = kBR * kB4RowStride;             // holds kBR * kB4CmRowStride too
+#if BASALT_CUDA_CC < 89
+constexpr int kTileTokensW4 = 32;   // sm_86: 64-token W4 blocks, one gemm_kernel86 CTA each
+#else
 constexpr int kTileTokensW4 = 48;
+#endif
 constexpr int kBlockTilesW4 = 2;
 constexpr int kBT4 = kBlockTilesW4 * kTileTokensW4;      // 96 tokens per CTA
 static_assert(kBT == kBlockTokens, "non-W4 block tokens must match the header's kBlockTokens");
@@ -918,8 +922,9 @@ __global__ __launch_bounds__(kThreads, 2) void gemm_kernel86(const GemmArgs a) {
     extern __shared__ __align__(1024) uint8_t smem[];
     __shared__ int32_t tok_s[kT86];
 
-    const int y = blockIdx.y >> 1;
-    const int th = blockIdx.y & 1;
+    constexpr int kSplit = ((W4 ? kBT4 : kBT) + kT86 - 1) / kT86;   // CTAs a planned block (W4 on sm_86: 1)
+    const int y = blockIdx.y / kSplit;
+    const int th = blockIdx.y % kSplit;
     if (y >= a.blk_off[a.n]) return;
     int lo = 0, hi = a.n;
     while (hi - lo > 1) {
@@ -1411,7 +1416,8 @@ void run(const Product& p, void* stream) {
         basalt::log::error("basalt", "prefill mxfp8: SWIGLU needs sm_89+");
         std::exit(1);
     }
-    const dim3 grid86((unsigned) (p.w_rows / kR86), (unsigned) (p.blocks * 2));
+    const int split86 = ((p.w_mxfp4 ? kBT4 : kBT) + kT86 - 1) / kT86;
+    const dim3 grid86((unsigned) (p.w_rows / kR86), (unsigned) (p.blocks * split86));
     if (p.w_mxfp4) {
         if (p.ids) gemm_kernel86<true, true><<<grid86, kThreads, kSmem86, s>>>(a);
         else       gemm_kernel86<false, true><<<grid86, kThreads, kSmem86, s>>>(a);

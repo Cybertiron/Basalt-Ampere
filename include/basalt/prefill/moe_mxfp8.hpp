@@ -12,7 +12,11 @@
 namespace basalt::prefill::mxfp8 {
 
 constexpr int kBlockTokens = 128;   ///< GEMM block rows for MXFP8 weights
+#if defined(BASALT_CUDA_CC) && BASALT_CUDA_CC < 89
+constexpr int kBlockTokensW4 = 64;  ///< sm_86: one gemm_kernel86 CTA (64 tokens) a block, no half-empty second tile
+#else
 constexpr int kBlockTokensW4 = 96;  ///< GEMM block rows for MXFP4 weights (W4A8)
+#endif
 
 /// Bytes of activation planes for `rows` rows of `cols` values (cols a multiple of 128): E4M3 codes [rows][cols],
 /// then UE8M0 block scales [rows][cols / 32] (padded to 16 bytes).

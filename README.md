@@ -22,7 +22,7 @@ Same prompts, same model (Mistral-5-Nano-95B-A7B Unbound), 256K context:
 | Decode: prose | ~78 t/s | ~85 t/s | **~107–110 t/s** |
 | Decode: code | ~93 t/s | ~109 t/s | **~120 t/s** |
 | Decode: JSON | ~107 t/s | ~132 t/s | **~144 t/s** |
-| 27.5K-token prompt read | 1471 t/s | **1928 t/s** | 1638 t/s |
+| 27.5K-token prompt read | 1471 t/s | **1928 t/s** | 1671 t/s |
 | Second question on the same 27.5K prefix | 2.0 s | 0.19 s | **0.2 s** |
 
 Long-prompt answers checked in English and Lithuanian, and image input (`--vision dynamic`) works.
