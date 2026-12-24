@@ -13,18 +13,38 @@ Upstream Basalt 0.11 needs a Blackwell main card, Basalt-Ada needs an RTX 40. Th
 This branch runs **Basalt 0.11 with an RTX 3090 as the main card**. It was built and tested on Windows 10 with two
 RTX 3090 cards and **Mistral 5 Nano 95B-A7B** (the nokeepai *Unbound* MXFP4 `.basalt` pack).
 
-## Results (2× RTX 3090, Windows, no P2P: peer through the host)
+## Test rig
 
-Same prompts, same model (Mistral-5-Nano-95B-A7B Unbound), 256K context:
+| | |
+|---|---|
+| Board | ASRock B550 Taichi |
+| CPU | AMD Ryzen 9 5950X (16C/32T) |
+| RAM | 4 × 32 GB DDR4-3600 CL18 (128 GB) |
+| GPUs | 2 × RTX 3090 24 GB, 350 W, driver 616.92, CUDA 13.3 |
+| GPU 1 (main) | top slot, **PCIe 4.0 x16** from the CPU, ~31 GB/s host→device |
+| GPU 0 (second) | bottom slot, **PCIe 3.0 x4** through the B550 chipset, ~3.9 GB/s host→device |
+| Model disk | Crucial T705 2 TB NVMe (PCIe 5.0 drive on a 4.0 slot) |
+| OS | Windows 10 Enterprise, WDDM (no GeForce P2P: card-to-card goes through the host) |
+
+The two slots are very unequal, and it matters: about 40 GB of the model's experts live in RAM and are copied to the
+cards during a prompt read. **Put the card in the fastest slot first** (`--gpu 1,0` here): it raised the prompt read
+from ~1650 to ~2350 t/s and decode by 5–15 %. A test with both cards at PCIe 4.0 x8 (x8/x8 split of the CPU lanes) is
+planned.
+
+## Results (2× RTX 3090, the x16 card as main)
+
+Same prompts, same model (Mistral-5-Nano-95B-A7B Unbound), 256K context, `--kv fp8 --spec 4`, all runs with GPU 1
+(x16) as the main card:
 
 | | Strata `nc` engine 0.1.93 | Basalt-Ampere 0.9 | **this branch (0.11)** |
 |---|---|---|---|
-| Decode: prose | ~78 t/s | ~85 t/s | **~107–110 t/s** |
-| Decode: code | ~93 t/s | ~109 t/s | **~120 t/s** |
-| Decode: JSON | ~107 t/s | ~132 t/s | **~144 t/s** |
-| 27.5K-token prompt read | 1471 t/s | **1928 t/s** | 1671 t/s |
-| Second question on the same 27.5K prefix | 2.0 s | 0.19 s | **0.2 s** |
+| Decode: prose (Lithuanian) | ~78 t/s | ~90–95 t/s | **~115–119 t/s** |
+| Decode: code | ~93 t/s | ~101–112 t/s | **~140–148 t/s** |
+| Decode: JSON | ~107 t/s | ~110–131 t/s | **~143–159 t/s** |
+| 27.5K-token prompt read | 1471 t/s | 2266 t/s | **2347–2394 t/s** |
+| Second question on the same 27.5K prefix | 2.0 s | 0.19 s | **0.1–0.2 s** |
 
+The same two builds with the x4 card as main: 0.9 reads 1966 t/s, 0.11 1696 t/s (decode ~5–15 % lower).
 Long-prompt answers checked in English and Lithuanian, and image input (`--vision dynamic`) works.
 
 ## What this branch changes
@@ -46,7 +66,14 @@ On top of Basalt-Ada v0.11.0-ada.1:
 5. **64-token MXFP4 blocks on sm_86**: 0.11 plans W4 blocks of 96 tokens, which split into one full and one half-empty
    64-token `gemm_kernel86` CTA. On sm_86 each block is now exactly one CTA (1638 → 1671 t/s).
 
-What is still slower than 0.9: the MoE `gemm_kernel86` itself takes ~9 s of a 27.5K read against ~7.6 s in 0.9.
+6. **RAM-expert share from the measured links.** The second card used to stage half of each layer's page-locked RAM
+   experts over its own link. When its link is under 30 % of the main card's (x4 chipset slot next to x16) it now
+   takes none; in between it takes a proportional share, and on equal links half as before. The engine logs
+   `prompt peer: links 31.5 / 3.9 GB/s, the second card takes 0% of RAM experts`. `BASALT_PEER_RAM_SHARE=0..100`
+   overrides it. On this rig: 2253 → 2394 t/s.
+
+The MoE `gemm_kernel86` (FP16 MMA) is now the largest single cost of a prompt read, ~3.2 s on the main card and ~4 s on
+the second card of a 27.5K read.
 
 ## Download (Windows x64)
 
@@ -69,10 +96,12 @@ CUDA 13.3 keeps its runtime DLLs in `bin\x64`, so put both `%CUDA_PATH%\bin` and
 ## Run
 
 ```bat
-bin\basalt.exe serve Mistral-5-Nano-95B-A7B-Unbound-MXFP4.basalt --gpu 0,1 --gpu-mode peer ^
+bin\basalt.exe serve Mistral-5-Nano-95B-A7B-Unbound-MXFP4.basalt --gpu 1,0 --gpu-mode peer ^
     --max-context 262144 --kv fp8 --spec 4 --stall-seconds 0 --vision dynamic --port 8080
 ```
 
+List the card with the fastest PCIe link first in `--gpu` (check with
+`nvidia-smi --query-gpu=index,pcie.link.gen.max,pcie.link.width.current --format=csv`); with equal links `0,1` is fine.
 OpenAI and Anthropic APIs on the port, stats page at `/`. Keep the `.basalt` pack on an NVMe drive: it loads in ~16 s
 from NVMe, against ~290 s from a spinning disk.
 
