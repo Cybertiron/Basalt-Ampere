@@ -48,6 +48,12 @@ On top of Basalt-Ada v0.11.0-ada.1:
 
 What is still slower than 0.9: the MoE `gemm_kernel86` itself takes ~9 s of a 27.5K read against ~7.6 s in 0.9.
 
+## Download (Windows x64)
+
+A prebuilt zip is on the [Releases page](https://github.com/Cybertiron/Basalt-Ampere/releases/latest):
+extract it, run `uv sync`, then `.\bin\basalt.exe doctor`. It needs the NVIDIA driver and the CUDA 13 runtime (cuBLAS)
+on `PATH`. The release notes have the full steps.
+
 ## Build (Windows)
 
 Needs Visual Studio 2022+ with *Desktop development with C++*, CUDA 13.x, CMake and Ninja.
