@@ -310,6 +310,8 @@ private:
 std::string& draft_vocab_file();
 /// --diag-tensor-link p2p|host (empty: p2p when the cards reach each other), set while the flags are read.
 std::string& tensor_link_mode();
+/// --prompt-cache-every N (0: off), set while the flags are read: checkpoints inside a long message (session_prompt.cpp).
+int64_t& prompt_cache_every();
 /// A session over `model`; null with `err` set.
 std::unique_ptr<model::ModelSession> make_session(Mistral5Model& model, std::string& err);
 /// The device bytes of a position's cells (every cache's, side by side) and of a slot's own state and graphs.
