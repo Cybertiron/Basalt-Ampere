@@ -2,6 +2,8 @@
 
 [![Buy Me A Coffee](https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20coffee&emoji=%E2%98%95&slug=cybertiron&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff)](https://buymeacoffee.com/cybertiron)
 
+*Nobody has bought me a coffee yet. Be the first to change that!* ☕
+
 > **Unofficial fork.** This is [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) **v0.11.0-ada.1**
 > (the Ada fork of [jesdga95/basalt](https://github.com/jesdga95/basalt)) with the **Ampere (`sm_86`) main-card
 > fallbacks** of [whiteh4cker-tr/Basalt-Ampere](https://github.com/whiteh4cker-tr/Basalt-Ampere) ported forward from
