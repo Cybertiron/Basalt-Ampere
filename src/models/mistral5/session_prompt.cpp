@@ -115,8 +115,9 @@ bool Session::prompt_end(std::string& err) { return m_.tp2() ? tp_prompt_->end(e
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
 // a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
 int Session::chunk_from() const {
-    constexpr int kCopiedFrom = 320;
-    return m_.experts_off() ? kCopiedFrom : 2 * kRows;
+    constexpr int kCopiedFrom = 320, kSharedFrom = 176;
+    if (!m_.experts_off()) return 2 * kRows;
+    return prompt_->peer_computes() ? kSharedFrom : kCopiedFrom;
 }
 
 // The bytes the expert copies a lend closed need to open again, before a read that runs as chunks: the server's idle

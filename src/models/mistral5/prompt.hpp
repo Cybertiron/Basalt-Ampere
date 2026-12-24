@@ -132,6 +132,11 @@ public:
     /// Round the latent rows `lat` [rows][n_latent] to MXFP8 input planes and run MoE layer `l` for choices `ids` [rows][k] into
     /// `out` [rows * k][n_latent] (row r * k + slot); then the layer's staging is free for the layer two after it.
     void experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
+    /// Before layer l's latent_combine: the pairs a second card computed (experts() sent them) laid into `out` as one
+    /// weighted row each. Nothing when no second card computes in this read.
+    void experts_finish(int l, const int32_t* ids, const float* rw, int rows, float* out, cudaStream_t st);
+    /// A second card computes its homes' pairs and part of the RAM experts' in the reads.
+    bool peer_computes() const { return pr_.enabled; }
     /// Pack paired-head SDSA indexer key and query panels into dead w_->go scratch (zero extra VRAM).
     bool prepare_idx_panels(const SdsaCache& c, int64_t pos_end, const float* qf, int rows, int heads,
                             uint32_t*& k_panels, float*& q_panels, cudaStream_t st);
@@ -168,6 +173,15 @@ private:
     uint16_t *route_act_ = nullptr, *act_ = nullptr, *out_act_ = nullptr;
     void* blas_ = nullptr;                           // cublasHandle_t
     void* blas_ws_ = nullptr;
+#if BASALT_CUDA_CC < 89
+    void* xq_mlp_ = nullptr;   // dense/shared MLP hidden planes (separate from the experts')
+    uint16_t* mx_bf16_w_ = nullptr;
+    uint16_t* mx_bf16_a_ = nullptr;
+    uint64_t mx_bf16_w_bytes_ = 0, mx_bf16_a_bytes_ = 0;
+    /// A plain dense MXFP8 product through BF16 dequantization and cuBLAS on pre-Ada cards; false when it does not fit
+    /// the workspace or is below the row threshold (the caller then runs the custom kernel).
+    bool dense_cublas(const Mx8& m, const void* act, int rows, float* y, cudaStream_t st);
+#endif
     ExpertBufs eb_;
     // the experts: [n_moe][n_expert] up and down matrix addresses; the staging of two layers' experts off the card
     const void** up_ptrs_ = nullptr;
@@ -212,6 +226,55 @@ private:
     bool batch_ok_[3] = {true, true, true};          // [0 out to the bounce, 1 in to the staging, 2 card to card] the runtime took a batched copy
     std::vector<char> direct_;                       // [second card] its experts go card to card: each card reaches the other
     void flush_copies(cudaMemcpyKind kind, cudaStream_t st);
+
+    // One second card the main card reaches only through the host (prompt_peer.cpp): it computes the pairs of its homes
+    // and of part of each layer's page-locked RAM experts, which it stages over its own link two layers ahead, and one
+    // weighted partial row a token comes back through the host. Its experts are not staged on the main card.
+    struct PeerRun {
+        static constexpr int kBlock = 4096;   // the second card's rows a product
+        bool enabled = false;                 // opened at init
+        bool active = false;                  // in this read
+        int dev = -1;
+        cudaStream_t st = nullptr, pcopy = nullptr;   // on the second card: its products, its staging's copies
+        cudaStream_t out = nullptr, in = nullptr;     // on the main card: the rows out, the parts in
+        cudaEvent_t ready[2] = {}, sent[2] = {}, pfree[2] = {};                     // main card
+        cudaEvent_t hfree[2] = {}, pdone[2] = {}, pcopied[2] = {}, pstdone[2] = {};   // second card
+        float *h_lat = nullptr, *h_rw = nullptr, *h_part = nullptr;   // page-locked [2][kMaxChunk][n_latent | n_used]
+        int32_t* h_ids = nullptr;
+        std::vector<void*> pbufs;   // on the second card, for the session
+        float *lat = nullptr, *rw = nullptr, *out_rows = nullptr, *part = nullptr;
+        int32_t* ids = nullptr;
+        void* xq_lat = nullptr;
+        ExpertBufs eb;
+        const void** up = nullptr;   // [n_moe][n_expert] its experts' and its staged experts' addresses
+        const void** dn = nullptr;
+        std::vector<void*> mbufs;    // on the main card, for the session
+        uint8_t* map = nullptr;      // [n_moe][n_expert] 1: the second card computes the expert
+        int32_t *mine = nullptr, *theirs = nullptr;   // in alloc_all: [2][rows_ * n_used]
+        int cap_rows = 0;                             // the rows a half of mine/theirs/part_main holds
+        float* part_main = nullptr;                   // in alloc_all: [2][rows_][n_latent]
+        const float* lat_src = nullptr;               // the layer's latent rows and weights (route)
+        const float* rw_src = nullptr;
+        int calls = 0;
+        std::vector<int> pending;    // the halves sent and not yet laid in
+        uint8_t* pstaging = nullptr; // this read: [2][xcap] slots on the second card
+        int xcap = 0;
+        int logged = -1;              // the most staged a layer, as last logged
+        std::vector<std::vector<Staged>> pram;   // [moe layer] the RAM experts it stages, by slot
+        std::vector<void*> bd;
+        std::vector<const void*> bs;
+        std::vector<size_t> bl;
+    } pr_;
+    bool open_peer_run();
+    bool write_peer_tables(std::vector<const void*>& up, std::vector<const void*>& dn, std::vector<const void*>& pup,
+                           std::vector<const void*>& pdn, const std::vector<uint8_t>& pmap, cudaStream_t st);
+    void close_peer_run();
+    void open_peer_staging(uint64_t slot);
+    void free_peer_staging();
+    void issue_peer(int l);
+    void start_peer();
+    void end_peer();
+    const int32_t* experts_peer(int l, const int32_t* ids, int rows, cudaStream_t st);
 };
 
 }  // namespace basalt::models::mistral5
