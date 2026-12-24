@@ -134,13 +134,6 @@ uint64_t Session::prompt_room_wanted(int64_t tokens) {
     return m_.tier()->closed_wanted(free_b);
 }
 
-int64_t Session::prompt_checkpoint_rows() const {
-    const int64_t n = prompt_cache_every();
-    if (n <= 0 || m_.tp2() || m_.slots() > 1) return 0;
-    const int64_t c = PromptPath::kMaxChunk;
-    return (n + c - 1) / c * c;
-}
-
 // A prompt piece: passes of chunks (PromptPath::begin sizes them to the piece and the card's room), a short tail in
 // windows of kRows rows (each window's rows kept before the next one).
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {

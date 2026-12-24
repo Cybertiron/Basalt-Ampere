@@ -81,10 +81,6 @@ public:
             draft_vocab_file() = value.text;
             return true;
         }
-        if (row.id == model::Flag::prompt_cache_every) {
-            prompt_cache_every() = value.number;
-            return true;
-        }
         if (row.id == model::Flag::diag_tensor_link) {
             tensor_link_mode() = value.text;
             return true;

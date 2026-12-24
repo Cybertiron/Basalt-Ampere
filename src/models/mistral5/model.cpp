@@ -175,11 +175,6 @@ std::string& tensor_link_mode() {
     return mode;
 }
 
-int64_t& prompt_cache_every() {
-    static int64_t n = 0;
-    return n;
-}
-
 // The MTP head's tokens: --draft-vocab, else the shipped list (one for another vocabulary is skipped); `none` or no list
 // leaves the whole head. The list's leading multiple of 16 tokens (the most used first) get their rows on the card, gathered
 // from the head at attach.

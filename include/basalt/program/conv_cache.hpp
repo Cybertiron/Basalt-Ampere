@@ -52,7 +52,7 @@ constexpr size_t kSlotCheckpoints = 3;
 
 /// The checkpoints inside long prompt parts (ConversationCheckpoint::kPeriodic) a chain keeps beside those, its deepest.
 /// They take only what the pool's other checkpoints leave (pool_most does not count them) and are the first to go.
-constexpr size_t kStrides = 8;   // Ampere fork: 8 (upstream 4), so a 16K stride reaches 128K back in an agent's long history
+constexpr size_t kStrides = 4;
 
 /// The most checkpoints the chains can hold together.  `slots` 0: the solo chain alone, `prompt_cache`.  One slot: the
 /// solo chain and slot 0's kSlotCheckpoints (slot 0 is the solo session: no request sets the solo chain aside).  More

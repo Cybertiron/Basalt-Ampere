@@ -243,9 +243,9 @@ loopcd-ref.doc = {type = "string", default = "first", text = "Compare to the fir
 loopcd-outlier-thresh.flag = {value = "F", type = "f64", default = 8.0, models = ["qwen4exp"]}
 loopcd-outlier-thresh.help = "outlier threshold for loop guidance"
 loopcd-outlier-thresh.doc = {type = "number", default = "8", text = "LoopCD outlier threshold. Zero turns it off."}
-prompt-cache-every.flag = {value = "N", type = "i64", min = 0, default = 0, models = ["qwen4exp", "mistral5"]}
-prompt-cache-every.help = "--serve: also checkpoint a long message every N tokens, its deepest\neight (default {default}: off)"
-prompt-cache-every.doc = {type = "tokens", default = "`0` (off)", text = "Qwen4-exp packs (Flash-Next, Qwen4-35B-A3B) and Mistral 5 packs. Also checkpoint a long message every N tokens, its deepest eight (RAM only), so the same message with another ending is read from the checkpoint before the change. Needs the checkpoint pool (`--prompt-cache`). Qwen4-exp: an expert cache that holds every expert, and a read across cards takes none. Mistral 5: N is rounded up to whole 16K chunks, one slot, not the tensor split. Off by default: a message read in parts cut at these checkpoints rounds differently from one read whole."}
+prompt-cache-every.flag = {value = "N", type = "i64", min = 0, default = 0, models = ["qwen4exp"]}
+prompt-cache-every.help = "--serve: also checkpoint a long message every N tokens, its deepest\nfour (default {default}: off)"
+prompt-cache-every.doc = {type = "tokens", default = "`0` (off)", text = "Qwen4-exp packs (Flash-Next, Qwen4-35B-A3B). Also checkpoint a long message every N tokens, its deepest four (RAM only), so the same message with another ending is read from the checkpoint before the change. Needs the checkpoint pool (`--prompt-cache`) and an expert cache that holds every expert; a read across cards takes none. Off by default: a message read in parts cut at these checkpoints rounds differently from one read whole."}
 turn-token.flag = {value = "ID", type = "i64", default = -1}
 turn-token.help = "--serve: the token that opens a chat turn (default the pack's)"
 turn-token.doc = {type = "token id", default = "the pack's", text = "The token that opens a chat turn; checkpoints go at the last one."}
