@@ -131,7 +131,7 @@
 "  --loopcd-ref first|penult  reference pass for loop guidance\n"
 "  --loopcd-outlier-thresh F  outlier threshold for loop guidance\n"
 "  --prompt-cache-every N  --serve: also checkpoint a long message every N tokens, its deepest\n"
-"                       four (default 0: off)\n"
+"                       eight (default 0: off)\n"
 "  --turn-token ID      --serve: the token that opens a chat turn (default the pack's)\n"
 "  --tail-role-token ID --serve: a turn of this role right before the last turn is left out of\n"
 "                       the conversation checkpoint (a trailing effort turn; default -1 = off)\n"

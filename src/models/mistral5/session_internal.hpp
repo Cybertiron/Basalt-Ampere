@@ -244,6 +244,9 @@ public:
     /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
+    /// --prompt-cache-every: checkpoints inside a long message, rounded up to whole chunks of the prompt path (a cut
+    /// inside a chunk would add a pass); one slot, not the tensor split.
+    int64_t prompt_checkpoint_rows() const override;
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,

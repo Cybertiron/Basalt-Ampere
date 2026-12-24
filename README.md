@@ -73,6 +73,14 @@ On top of Basalt-Ada v0.11.0-ada.1:
    `prompt peer: links 31.5 / 3.9 GB/s, the second card takes 0% of RAM experts`. `BASALT_PEER_RAM_SHARE=0..100`
    overrides it. On this rig: 2253 → 2394 t/s.
 
+7. **Checkpoints inside long prompts for Mistral 5.** `--prompt-cache-every N` was Qwen4-only; Mistral 5 now takes it
+   too (N rounded up to whole 16K chunks of the prompt path), and a chain keeps its deepest 8 such checkpoints instead
+   of 4, so a 16K stride reaches 128K back. An agent that edits or compresses the middle of a long history no longer
+   reads everything after the system prompt again. On this rig, a 100K-token message changed at 40 %: 32768 tokens
+   reused, first token after 45 s instead of 58 s; a 30K one changed at 70 %: 16384 reused, 6.6 s instead of 13.2 s.
+   The first read costs ~1-2 % more. Each checkpoint is ~30 MB of page-locked RAM; give the pool room with
+   `--prompt-cache 16`.
+
 The MoE `gemm_kernel86` (FP16 MMA) is now the largest single cost of a prompt read, ~3.2 s on the main card and ~4 s on
 the second card of a 27.5K read.
 
@@ -98,7 +106,8 @@ CUDA 13.3 keeps its runtime DLLs in `bin\x64`, so put both `%CUDA_PATH%\bin` and
 
 ```bat
 bin\basalt.exe serve Mistral-5-Nano-95B-A7B-Unbound-MXFP4.basalt --gpu 1,0 --gpu-mode peer ^
-    --max-context 262144 --kv fp8 --spec 4 --stall-seconds 0 --vision dynamic --port 8080
+    --max-context 262144 --kv fp8 --spec 4 --stall-seconds 0 --vision dynamic ^
+    --prompt-cache-every 16384 --prompt-cache 16 --port 8080
 ```
 
 List the card with the fastest PCIe link first in `--gpu` (check with
