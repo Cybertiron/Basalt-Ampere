@@ -43,8 +43,10 @@ On top of Basalt-Ada v0.11.0-ada.1:
    SM120 E4M3 MMA, and on a 3090 it is emulated: **13.7 s instead of 0.6 s** of one 27.5K-token read (found with
    Nsight Systems). Switching it back raised the prompt read from ~915 to ~1640 t/s.
 
-What is still slower than 0.9: the MoE `gemm_kernel86` with 0.11's 96-token blocks takes ~9 s of a 27.5K read,
-against ~7.6 s in 0.9.
+5. **64-token MXFP4 blocks on sm_86**: 0.11 plans W4 blocks of 96 tokens, which split into one full and one half-empty
+   64-token `gemm_kernel86` CTA. On sm_86 each block is now exactly one CTA (1638 → 1671 t/s).
+
+What is still slower than 0.9: the MoE `gemm_kernel86` itself takes ~9 s of a 27.5K read against ~7.6 s in 0.9.
 
 ## Build (Windows)
 
