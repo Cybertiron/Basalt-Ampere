@@ -233,11 +233,30 @@ __device__ __forceinline__ void uq_mma(int (&d)[4], const uint32_t (&a)[4], uint
                  : "+r"(d[0]), "+r"(d[1]), "+r"(d[2]), "+r"(d[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
+// E4M3 code pair (low 16 bits) widened exactly to an f16 pair (software on pre-Ada, like mx_mma.cuh).
+__device__ __forceinline__ uint32_t uq_e4m3x2_h2(uint32_t w) {
+    const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t) (w & 0xFFFFu), __NV_E4M3);
+    return *reinterpret_cast<const uint32_t*>(&h);
+}
 __device__ __forceinline__ void uq_mma(float (&d)[4], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
     asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
                  "{%0,%1,%2,%3};\n"
                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#else
+    // pre-Ada (sm_86): E4M3 widens exactly to F16, so two k16 f16 MMAs give the same products
+    // (the pattern of kernels/cuda/mx_mma.cuh mma_e4m3_f32).
+    for (int k = 0; k < 2; ++k) {
+        const uint32_t lo = a[2 * k], hi = a[2 * k + 1], b = k ? b1 : b0;
+        const uint32_t h[4] = {uq_e4m3x2_h2(lo), uq_e4m3x2_h2(hi), uq_e4m3x2_h2(lo >> 16), uq_e4m3x2_h2(hi >> 16)};
+        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+                     "{%0,%1,%2,%3};\n"
+                     : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+                     : "r"(h[0]), "r"(h[1]), "r"(h[2]), "r"(h[3]),
+                       "r"(uq_e4m3x2_h2(b)), "r"(uq_e4m3x2_h2(b >> 16)));
+    }
+#endif
 }
 // F8: E4M3 codes on both sides (gr_silu_q_kernel<true>'s rows, the pack's hc_fp8 rows with their BF16 row scales ws)
 template <bool F8>

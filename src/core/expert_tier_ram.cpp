@@ -271,8 +271,10 @@ bool ExpertTier::init_mxfp4_sectors(int target_layers, std::string& err) {
 bool ExpertTier::attach(std::string& err) {
     if (!land_ram(err)) return false;
     // Readers have finished. Convert private homes before plan_ext() can copy a RAM expert to the card.
+#if BASALT_CUDA_CC >= 89   // sm_86: the prompt GEMM reads only the ordinary MXFP4 layout
     if (s_.mxfp4_sector_layers && !init_mxfp4_sectors(s_.mxfp4_sector_layers, err)) return false;
     init_sparse_down();
+#endif
     if (homes_.main == 0 && !seed_copies(0, /*base_shares=*/true)) {
         err = s_.name + ": failed to seed the VRAM expert tier";
         return false;
