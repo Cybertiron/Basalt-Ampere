@@ -63,7 +63,6 @@ void ck(const char* what) {
     }
 }
 
-size_t scale_off(int64_t rows, int64_t cols) { return ((size_t) rows * (size_t) cols + 15) & ~(size_t) 15; }
 
 #if BASALT_CUDA_CC >= 86
 __device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
@@ -838,6 +837,10 @@ __global__ __launch_bounds__(kThreads, W4 ? 2 : 1) void gemm_kernel(const GemmAr
 #endif  // BASALT_CUDA_CC >= 89
 
 #if BASALT_CUDA_CC < 89
+__device__ __forceinline__ float ue8m0_f(unsigned u) {
+    if (u == 0xFFu) return 0.0f;
+    return u == 0u ? __uint_as_float(0x00400000u) : __uint_as_float(u << 23);
+}
 // Pre-Ada fallback GEMM: the same block_mxfp8 / block_mxfp4 products on f16 tensor cores (E4M3 and E2M1 widened
 // exactly to f16), with a 64-token x 64-row CTA and one 16 x 8 MMA tile per warp's four row tiles, which keeps the
 // accumulators in registers (the 128 x 128 CTA's 64 accumulators spill heavily on sm_86).
