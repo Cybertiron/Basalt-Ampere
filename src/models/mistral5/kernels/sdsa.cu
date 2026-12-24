@@ -948,7 +948,11 @@ size_t attn_scratch_bytes(int rows, int heads, int top_k, int64_t max_keys) {
 int sdsa_pass_rows(int limit, void* stream, int heads, KvFmt fmt, bool decouple_scores) {
     // One block per row. A few blocks in a last wave can cost nearly a full wave.
     // Move them into the next pass when they share the last indexer tile (or always when the attend loop is decoupled).
+#if BASALT_CUDA_CC < 89
+    const int bsm = fmt == KvFmt::Int8 ? (heads <= 8 ? 4 : 3) : kRowBlocksPerSm;   // FP8 rows take the plain kernel here
+#else
     const int bsm = fmt == KvFmt::Bf16 ? kRowBlocksPerSm : (heads <= 8 ? 4 : 3);
+#endif
     const int wave = bsm * multiprocessors((cudaStream_t) stream);
     const int full = limit / wave * wave;
     if (!full) return limit;
@@ -965,8 +969,18 @@ void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const in
     const bool h8 = heads <= 8;
     switch (c.fmt) {
         case KvFmt::Fp8:
+#if BASALT_CUDA_CC < 89
+            // sm_86 has no E4M3 MMA: the tensor-core rows kernel emulates it (about 20x slower than the plain one)
+            if (h8)
+                attend_rows_kernel<KvFmt::Fp8, 8><<<(unsigned) rows, kAttnThreads, 0, st>>>(q, ld_q, pos, sel, heads,
+                                                                                            top_k, scale, c.kv, cs, out, 0);
+            else
+                attend_rows_kernel<KvFmt::Fp8, kSdsaMaxHeads><<<(unsigned) rows, kAttnThreads, 0, st>>>(
+                    q, ld_q, pos, sel, heads, top_k, scale, c.kv, cs, out, 0);
+#else
             if (h8) launch_attend_rows_tc<KvFmt::Fp8, 8>(q, ld_q, pos, sel, rows, heads, top_k, scale, c.kv, cs, out, st);
             else launch_attend_rows_tc<KvFmt::Fp8, kSdsaMaxHeads>(q, ld_q, pos, sel, rows, heads, top_k, scale, c.kv, cs, out, st);
+#endif
             break;
         case KvFmt::Int8:
             if (h8) launch_attend_rows_tc<KvFmt::Int8, 8>(q, ld_q, pos, sel, rows, heads, top_k, scale, c.kv, cs, out, st);
